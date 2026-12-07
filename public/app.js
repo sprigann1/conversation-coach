@@ -1,4 +1,6 @@
 // 120일 회화 코치 - 화면 로직
+import { dayStr, streakOf, quizXp, cleanQuestions, isCorrect, targetSentence, joinTokens, mistakeKey, shuffle } from "./game.js";
+
 const STAGES = [
   { n: 1, from: 1, to: 30, label: "1단계", level: "초급" },
   { n: 2, from: 31, to: 60, label: "2단계", level: "중급" },
@@ -23,6 +25,11 @@ const store = Object.assign(
   JSON.parse(localStorage.getItem(KEY) || "{}"),
 );
 const save = () => localStorage.setItem(KEY, JSON.stringify(store));
+// 매일 학습 기록: 날짜별 경험치, 하루 목표, 최장 연속 기록. 퀴즈 문제와 결과, 틀린 문제는 언어·일차별로.
+store.game = Object.assign({ days: {}, goal: 30, best: 0 }, store.game);
+store.quizzes ||= {};
+store.quizDone ||= {};
+store.mistakes ||= {};
 // "내 정보"는 언어마다 따로 둔다(영어는 일, 일본어는 게임). 예전 공통 정보는 영어 것으로 옮긴다.
 if (!store.profiles) store.profiles = { en: store.profile || {}, ja: {} };
 const PROFILE_HINT = {
@@ -75,6 +82,39 @@ async function detectCourses() {
 }
 
 // ---------- OpenAI 호출 (휴대폰에서 직접) ----------
+async function throwApiError(res, model) {
+  const detail = (await res.json().catch(() => null))?.error?.message || "";
+  const msg = {
+    401: "API 키가 맞지 않아요. 설정에서 키를 다시 확인하세요.",
+    404: `모델 "${model}"을 쓸 수 없어요. 설정에서 모델 이름을 확인하세요.`,
+    429: "요청이 너무 많거나 크레딧이 부족해요. OpenAI 결제(Billing) 상태를 확인하세요.",
+  }[res.status];
+  throw new Error(msg || `OpenAI 오류 (${res.status}) ${detail}`);
+}
+
+// 한 번에 JSON 으로 받는 호출(퀴즈 문제 만들기)
+async function chatJSON(system, user) {
+  const model = store.model.trim() || DEFAULT_MODEL;
+  const body = {
+    model,
+    response_format: { type: "json_object" },
+    messages: [{ role: "system", content: system }, { role: "user", content: user }],
+  };
+  if (/^(gpt-5|o\d)/.test(model)) body.reasoning_effort = "low";
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${store.apiKey.trim()}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) await throwApiError(res, model);
+  const text = (await res.json()).choices?.[0]?.message?.content || "";
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("문제를 제대로 받지 못했어요. 다시 해 주세요.");
+  }
+}
+
 async function* streamChat(system, messages) {
   const model = store.model.trim() || DEFAULT_MODEL;
   const body = {
@@ -90,15 +130,7 @@ async function* streamChat(system, messages) {
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${store.apiKey.trim()}` },
     body: JSON.stringify(body),
   });
-  if (!res.ok) {
-    const detail = (await res.json().catch(() => null))?.error?.message || "";
-    const msg = {
-      401: "API 키가 맞지 않아요. 설정에서 키를 다시 확인하세요.",
-      404: `모델 "${model}"을 쓸 수 없어요. 설정에서 모델 이름을 확인하세요.`,
-      429: "요청이 너무 많거나 크레딧이 부족해요. OpenAI 결제(Billing) 상태를 확인하세요.",
-    }[res.status];
-    throw new Error(msg || `OpenAI 오류 (${res.status}) ${detail}`);
-  }
+  if (!res.ok) await throwApiError(res, model);
 
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -128,45 +160,163 @@ function nextDay(lang) {
   return Math.min(last + 1, 120);
 }
 
+// ---------- 매일 학습 기록 (연속 학습일, 경험치, 하루 목표) ----------
+const todayXp = () => store.game.days[dayStr()] || 0;
+
+function renderToday() {
+  const streak = streakOf(store.game.days);
+  $("streakNum").textContent = streak;
+  $("streakLabel").textContent = todayXp() > 0 ? "일 연속" : streak ? "일 연속 · 오늘 아직" : "일 연속";
+  document.querySelector(".today").classList.toggle("lit", todayXp() > 0);
+  fillGoal($("goalText"), $("goalBar"));
+}
+function fillGoal(textEl, barEl) {
+  const xp = todayXp();
+  const goal = store.game.goal;
+  textEl.textContent = xp >= goal ? `${xp} XP · 목표 달성` : `${xp} / ${goal} XP`;
+  barEl.style.width = `${Math.min(100, (xp / goal) * 100)}%`;
+  barEl.classList.toggle("met", xp >= goal);
+}
+
+// 경험치를 주고 축하 화면을 띄운다. 축하 화면이 닫히면 끝나는 Promise.
+function awardXp(xp, title) {
+  const today = dayStr();
+  const before = streakOf(store.game.days);
+  const goalBefore = todayXp() >= store.game.goal;
+  const firstToday = todayXp() === 0;
+  store.game.days[today] = todayXp() + xp;
+  const streak = streakOf(store.game.days);
+  const record = streak > store.game.best;
+  store.game.best = Math.max(store.game.best, streak);
+  save();
+
+  $("celXp").textContent = `+${xp} XP`;
+  $("celTitle").textContent = title;
+  $("celStreak").textContent = firstToday
+    ? record && streak > 1
+      ? `연속 ${streak}일, 최고 기록이에요!`
+      : before && streak > before
+        ? `연속 ${streak}일째예요. 오늘도 이어졌어요.`
+        : `연속 학습 ${streak}일째 시작이에요.`
+    : !goalBefore && todayXp() >= store.game.goal
+      ? `오늘 목표 달성! 연속 ${streak}일째예요.`
+      : `연속 ${streak}일째예요.`;
+  fillGoal($("celGoalText"), $("celGoalBar"));
+  const dlg = $("celebrateDlg");
+  dlg.showModal();
+  return new Promise((resolve) => dlg.addEventListener("close", resolve, { once: true }));
+}
+
+// ---------- 홈: 진도 길 ----------
+let pathStage = null; // 지금 보고 있는 단계 탭
+let openNode = null; // 팝업이 열린 일차
+
+const mistakesOf = (lang) => (store.mistakes[lang] ||= []);
+
 function renderHome() {
   const lang = store.lang;
   document.querySelectorAll(".lang").forEach((b) => b.classList.toggle("on", b.dataset.lang === lang));
+  renderToday();
   const next = nextDay(lang);
   const st = stageOf(next);
   $("nextTitle").textContent = `오늘은 ${next}일차`;
   $("nextSub").textContent = `${LANG_INFO[lang].name} · ${st.label} · ${st.level}`;
-  $("dayInput").value = next;
 
   const available = courses[lang];
   $("langNote").hidden = available;
   $("langNote").textContent = available
     ? ""
     : `${LANG_INFO[lang].name} 단계 파일이 아직 없어요. prompts/${lang}/stage1.txt ~ stage4.txt 를 넣으면 바로 쓸 수 있어요.`;
-  $("dayForm").querySelector("button").disabled = !available;
+  $("lessonBtn").disabled = $("quizBtn").disabled = !available;
+  $("lessonBtn").onclick = () => openDay(next);
+  $("quizBtn").onclick = () => startQuiz(next);
 
-  const wrap = $("stages");
-  wrap.replaceChildren();
+  const wrong = mistakesOf(lang).length;
+  $("reviewBtn").hidden = !wrong;
+  $("reviewBtn").textContent = `틀린 문제 복습 · ${wrong}개`;
+
+  if (!pathStage) pathStage = st.n;
+  const tabs = $("stageTabs");
+  tabs.replaceChildren();
   for (const s of STAGES) {
-    const sec = document.createElement("section");
-    sec.className = "stage";
-    sec.dataset.s = s.n;
-    sec.innerHTML = `<h3>${s.label}<span>${s.from}~${s.to}일 · ${s.level}</span></h3><div class="days"></div>`;
-    const grid = sec.querySelector(".days");
-    for (let d = s.from; d <= s.to; d++) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "day";
-      b.textContent = d;
-      const sess = store.sessions[sessionKey(lang, d)];
-      if (sess?.summary) b.classList.add("done");
-      else if (sess?.messages?.length) b.classList.add("progress");
-      if (d === next) b.classList.add("next");
-      b.disabled = !available;
-      b.addEventListener("click", () => openDay(d));
-      grid.append(b);
-    }
-    wrap.append(sec);
+    const t = document.createElement("button");
+    t.type = "button";
+    t.className = "stage-tab";
+    t.dataset.s = s.n;
+    t.setAttribute("role", "tab");
+    t.setAttribute("aria-selected", String(s.n === pathStage));
+    t.textContent = s.label;
+    t.addEventListener("click", () => {
+      pathStage = s.n;
+      openNode = null;
+      renderHome();
+    });
+    tabs.append(t);
   }
+  renderPath(next, available);
+}
+
+// 일차를 길처럼 지그재그로 놓는다. 누르면 그 자리에서 수업/퀴즈를 고른다.
+const SWAY = [0, 44, 72, 44, 0, -44, -72, -44];
+function renderPath(next, available) {
+  const lang = store.lang;
+  const s = STAGES[pathStage - 1];
+  const path = $("path");
+  path.replaceChildren();
+  path.dataset.s = s.n;
+  const head = document.createElement("div");
+  head.className = "unit";
+  head.innerHTML = `<b>${s.label} · ${s.level}</b><span>${s.from}~${s.to}일차</span>`;
+  path.append(head);
+
+  for (let d = s.from; d <= s.to; d++) {
+    const row = document.createElement("div");
+    row.className = "node-row";
+    row.style.setProperty("--x", `${SWAY[(d - s.from) % SWAY.length]}px`);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "node";
+    b.textContent = d;
+    const key = sessionKey(lang, d);
+    const sess = store.sessions[key];
+    if (sess?.summary) b.classList.add("done");
+    else if (sess?.messages?.length) b.classList.add("progress");
+    if (store.quizDone[key]) b.classList.add("quizzed");
+    if (d === next) b.classList.add("next");
+    b.disabled = !available;
+    b.setAttribute("aria-label", `${d}일차`);
+    b.addEventListener("click", () => {
+      openNode = openNode === d ? null : d;
+      renderPath(next, available);
+    });
+    row.append(b);
+    if (openNode === d) row.append(nodePop(d));
+    path.append(row);
+  }
+}
+function nodePop(d) {
+  const key = sessionKey(store.lang, d);
+  const pop = document.createElement("div");
+  pop.className = "node-pop";
+  const best = store.quizDone[key];
+  const sess = store.sessions[key];
+  const state = sess?.summary ? "수업 정리 완료" : sess?.messages?.length ? "수업 진행 중" : "아직 안 함";
+  pop.innerHTML = `<b>${d}일차</b><span>${state}${best ? ` · 퀴즈 최고 ${best.best}/${best.total}` : ""}</span>`;
+  const a = document.createElement("button");
+  a.type = "button";
+  a.className = "primary";
+  a.textContent = sess?.messages?.length ? "수업 이어하기" : "대화 수업";
+  a.addEventListener("click", () => openDay(d));
+  const q = document.createElement("button");
+  q.type = "button";
+  q.className = "secondary";
+  q.textContent = "5분 퀴즈";
+  q.addEventListener("click", () => startQuiz(d));
+  const btns = document.createElement("div");
+  btns.className = "pop-actions";
+  btns.append(a, q);
+  pop.append(btns);
+  return pop;
 }
 
 // ---------- 수업 ----------
@@ -191,6 +341,7 @@ function openDay(day) {
 function showLesson() {
   const st = stageOf(current.day);
   $("home").hidden = true;
+  $("quiz").hidden = true;
   $("lesson").hidden = false;
   $("lessonTitle").textContent = `${current.day}일차`;
   $("lessonSub").textContent = `${LANG_INFO[store.lang].name} · ${st.label} · ${st.level}`;
@@ -206,8 +357,11 @@ function showHome() {
   stopSpeaking();
   stopMic(false);
   $("lesson").hidden = true;
+  $("quiz").hidden = true;
   $("home").hidden = false;
   current = null;
+  quiz = null;
+  quizGen++;
   renderHome();
 }
 
@@ -291,6 +445,15 @@ async function send(text) {
   busy = false;
   setTalkStatus();
   if (!failed) {
+    // 수업을 처음 정리하면 경험치 20. 같은 일차는 한 번만.
+    if (wantsSummary && !current.xp) {
+      current.xp = true;
+      save();
+      setTalk(false);
+      speak(reply);
+      awardXp(20, `${current.day}일차 수업 완료!`);
+      return;
+    }
     await speak(reply);
     afterReply();
   }
@@ -356,11 +519,12 @@ function chunks(s, max = 180) {
 let speakGen = 0;
 // 다 읽으면 끝나는 Promise. 중간에 멈추면 false.
 function speak(text, force = false) {
-  if (!("speechSynthesis" in window) || (!store.speak && !force) || !current) return Promise.resolve(false);
+  const day = current?.day ?? quiz?.day;
+  if (!("speechSynthesis" in window) || (!store.speak && !force) || !day) return Promise.resolve(false);
   stopSpeaking();
   const gen = ++speakGen;
   const target = LANG_INFO[store.lang].voice;
-  const rate = TTS_RATE[stageOf(current.day).n];
+  const rate = TTS_RATE[stageOf(day).n];
   let queued = 0;
   for (const r of splitRuns(speakable(text))) {
     for (const piece of chunks(r.text)) {
@@ -509,6 +673,247 @@ function afterReply() {
   if (talkMode && current && !busy && !rec) startMic();
 }
 
+// ---------- 5분 퀴즈 ----------
+// quiz: { day, key(복습이면 null), items:[{q, day}], i, pick, correct, checked }
+let quiz = null;
+let quizGen = 0; // 문제를 만드는 중에 닫으면, 늦게 온 문제는 버린다.
+
+function quizPrompt(lang, day) {
+  const ja = lang === "ja";
+  const reading = ja && stageOf(day).n <= 2;
+  return `[지금 할 일: 5분 퀴즈 만들기]
+위는 대화 수업 지침이야. 지금은 대화하지 말고, 커리큘럼의 ${day}일차에 적힌 표현과 예문으로 퀴즈 8문제를 만들어. 앞선 일차 표현은 1~2문제만 섞어도 돼. 커리큘럼에 없는 표현은 쓰지 마.
+JSON 하나만 출력해. 형식은 {"questions":[...]} 이고, 문제 종류 3가지를 섞어서 choose 3개, listen 2개, order 3개를 만들어.
+1. choose: {"type":"choose","prompt":"한국어로 상황이나 뜻을 묻는 질문","choices":["${ja ? "일본어" : "영어"} 문장 4개"],"answer":정답 번호(0부터),"explain":"왜 이게 맞는지 한국어 한 문장"}
+2. listen: {"type":"listen","audio":"${ja ? "일본어" : "영어"} 문장 하나","prompt":"방금 들은 말의 뜻은?","choices":["한국어 뜻 4개"],"answer":정답 번호,"explain":"한국어 한 문장"}
+3. order: {"type":"order","prompt":"만들 문장의 한국어 뜻","tokens":["정답 문장을 순서대로 자른 조각"],"extra":["헷갈리게 할 조각 2개"],"explain":"한국어 한 문장"${reading ? ',"reading":"정답 문장의 한글 발음"' : ""}}
+규칙:
+- 오답 보기는 그럴듯하지만 분명히 틀려야 해. 정답이 두 개가 되면 안 돼.
+- order 조각은 3~7개. ${ja ? "일본어는 자연스러운 덩어리 단위로 잘라." : "영어는 단어 단위로 잘라."} 문장부호는 조각에 넣지 마.
+- explain은 짧고 친구처럼 편한 해요체로.${reading ? "\n- choose 보기의 일본어 뒤에는 반각 괄호로 한글 발음을 붙여. 예: ナイス (나이스). listen의 audio와 order의 tokens, extra에는 붙이지 마." : ""}`;
+}
+
+function showQuizView() {
+  stopSpeaking();
+  $("home").hidden = true;
+  $("lesson").hidden = true;
+  $("quiz").hidden = false;
+  window.scrollTo(0, 0);
+}
+
+async function startQuiz(day) {
+  if (!store.apiKey.trim()) {
+    openSettings("퀴즈를 만들려면 먼저 OpenAI API 키를 넣어 주세요.");
+    return;
+  }
+  const lang = store.lang;
+  const key = sessionKey(lang, day);
+  const gen = ++quizGen;
+  quiz = { day, key, items: [], i: 0, correct: 0 };
+  showQuizView();
+  setQuizBar(0, 1, "");
+  $("quizFeedback").hidden = true;
+  $("quizCheck").hidden = true;
+  $("quizBody").innerHTML = `<p class="quiz-wait">${day}일차 문제를 만들고 있어요. 10초쯤 걸려요.</p>`;
+
+  let list = store.quizzes[key];
+  if (!list) {
+    try {
+      const raw = await chatJSON(await systemPrompt(lang, day), quizPrompt(lang, day));
+      list = cleanQuestions(raw.questions).slice(0, 10);
+      if (list.length < 3) throw new Error("문제를 제대로 받지 못했어요. 다시 해 주세요.");
+    } catch (e) {
+      if (gen !== quizGen) return;
+      const offline = e instanceof TypeError || !navigator.onLine;
+      $("quizBody").innerHTML = `<p class="quiz-wait error">${escapeHtml(offline ? "인터넷 연결을 확인하세요." : e.message)}</p>`;
+      return;
+    }
+    if (gen !== quizGen) return;
+    store.quizzes[key] = list; // 같은 일차를 다시 풀 때는 돈 안 들게 저장해 둔 문제를 쓴다.
+    save();
+  }
+  quiz.items = shuffle(list).map((q) => ({ q, day }));
+  renderQuestion();
+}
+
+function startReview() {
+  const lang = store.lang;
+  const picked = [...mistakesOf(lang)].sort((a, b) => b.wrong - a.wrong || a.at - b.at).slice(0, 10);
+  if (!picked.length) return;
+  quizGen++;
+  quiz = { day: picked[0].day, key: null, items: shuffle(picked).map((m) => ({ q: m.q, day: m.day })), i: 0, correct: 0 };
+  showQuizView();
+  renderQuestion();
+}
+
+function setQuizBar(i, n, label) {
+  $("quizBar").style.width = `${(i / n) * 100}%`;
+  $("quizCount").textContent = label;
+}
+
+function renderQuestion() {
+  const { q, day } = quiz.items[quiz.i];
+  quiz.day = day;
+  quiz.pick = q.type === "order" ? [] : null;
+  quiz.checked = false;
+  setQuizBar(quiz.i, quiz.items.length, `${quiz.i + 1} / ${quiz.items.length}`);
+  $("quizFeedback").hidden = true;
+  const check = $("quizCheck");
+  check.hidden = false;
+  check.disabled = true;
+  check.textContent = "확인";
+
+  const body = $("quizBody");
+  body.replaceChildren();
+  const kind = { choose: "알맞은 말을 고르세요", listen: "듣고 뜻을 고르세요", order: "조각을 눌러 문장을 만드세요" }[q.type];
+  body.insertAdjacentHTML("beforeend", `<p class="q-kind">${kind}${quiz.key ? "" : ` · ${day}일차 복습`}</p><h2 class="q-prompt">${escapeHtml(q.prompt)}</h2>`);
+
+  if (q.type === "listen") {
+    const play = document.createElement("button");
+    play.type = "button";
+    play.className = "play";
+    play.textContent = "다시 듣기";
+    play.addEventListener("click", () => speak(q.audio, true));
+    body.append(play);
+    speak(q.audio, true);
+  }
+
+  if (q.type === "order") {
+    const line = document.createElement("div");
+    line.className = "answer-line";
+    const bank = document.createElement("div");
+    bank.className = "bank";
+    const tiles = shuffle([...q.tokens, ...q.extra]);
+    const draw = () => {
+      line.replaceChildren();
+      quiz.pick.forEach((idx, at) => {
+        const t = tile(tiles[idx], () => {
+          if (quiz.checked) return;
+          quiz.pick.splice(at, 1);
+          draw();
+        });
+        line.append(t);
+      });
+      bank.replaceChildren();
+      tiles.forEach((text, idx) => {
+        const used = quiz.pick.includes(idx);
+        const t = tile(text, () => {
+          if (quiz.checked || used) return;
+          quiz.pick.push(idx);
+          draw();
+        });
+        t.classList.toggle("used", used);
+        t.disabled = used || quiz.checked;
+        bank.append(t);
+      });
+      check.disabled = quiz.checked || !quiz.pick.length;
+    };
+    quiz.tiles = tiles;
+    draw();
+    body.append(line, bank);
+  } else {
+    const list = document.createElement("div");
+    list.className = "choices";
+    q.choices.forEach((c, idx) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "choice";
+      b.textContent = c;
+      b.addEventListener("click", () => {
+        if (quiz.checked) return;
+        quiz.pick = idx;
+        list.querySelectorAll(".choice").forEach((x, j) => x.setAttribute("aria-pressed", String(j === idx)));
+        check.disabled = false;
+      });
+      list.append(b);
+    });
+    body.append(list);
+  }
+}
+function tile(text, onClick) {
+  const t = document.createElement("button");
+  t.type = "button";
+  t.className = "tile";
+  t.textContent = text;
+  t.addEventListener("click", onClick);
+  return t;
+}
+
+function checkAnswer() {
+  const { q, day } = quiz.items[quiz.i];
+  const lang = store.lang;
+  const pick = q.type === "order" ? quiz.pick.map((i) => quiz.tiles[i]) : quiz.pick;
+  const ok = isCorrect(q, pick, lang);
+  quiz.checked = true;
+  if (ok) quiz.correct++;
+  recordMistake(q, day, ok);
+
+  const body = $("quizBody");
+  body.querySelectorAll(".choice").forEach((b, j) => {
+    b.disabled = true;
+    if (j === q.answer) b.classList.add("right");
+    else if (j === quiz.pick && !ok) b.classList.add("wrong");
+  });
+  body.querySelectorAll(".tile").forEach((t) => (t.disabled = true));
+  body.querySelector(".answer-line")?.classList.add(ok ? "right" : "wrong");
+
+  const target = targetSentence(q, lang);
+  const answerText = q.type === "listen" ? `${q.audio} · ${q.choices[q.answer]}` : q.type === "order" ? joinTokens(q.tokens, lang) : q.choices[q.answer];
+  const fb = $("quizFeedback");
+  fb.className = `feedback ${ok ? "ok" : "bad"}`;
+  fb.innerHTML =
+    `<b>${ok ? "정답이에요!" : "아쉬워요. 정답은"}</b>` +
+    (ok ? "" : `<p class="fb-answer">${escapeHtml(answerText)}</p>`) +
+    (q.reading ? `<p class="fb-reading">${escapeHtml(q.reading)}</p>` : "") +
+    (q.explain ? `<p>${escapeHtml(q.explain)}</p>` : "");
+  fb.hidden = false;
+  $("quizCheck").disabled = false;
+  $("quizCheck").textContent = "계속";
+  if (q.type !== "listen") speak(target);
+}
+
+// 틀린 문제 모음: 일반 퀴즈에서 틀리면 넣고, 복습에서 맞히면 뺀다.
+function recordMistake(q, day, ok) {
+  const list = mistakesOf(store.lang);
+  const k = mistakeKey(q);
+  const at = list.findIndex((m) => mistakeKey(m.q) === k);
+  if (ok) {
+    if (!quiz.key && at >= 0) list.splice(at, 1);
+  } else if (at >= 0) {
+    list[at].wrong++;
+    list[at].at = Date.now();
+  } else {
+    list.push({ q, day, wrong: 1, at: Date.now() });
+    if (list.length > 200) list.shift(); // 너무 많이 쌓이면 오래된 것부터 버린다
+  }
+  save();
+}
+
+async function nextQuestion() {
+  if (quiz.i + 1 < quiz.items.length) {
+    quiz.i++;
+    renderQuestion();
+    return;
+  }
+  const total = quiz.items.length;
+  const { correct, key } = quiz;
+  if (key) {
+    const prev = store.quizDone[key];
+    store.quizDone[key] = { best: Math.max(prev?.best || 0, correct), total };
+    save();
+  }
+  setQuizBar(1, 1, "");
+  $("quizCheck").hidden = true;
+  $("quizFeedback").hidden = true;
+  const left = mistakesOf(store.lang).length;
+  $("quizBody").innerHTML =
+    `<div class="quiz-done"><h2>${correct === total ? "다 맞혔어요!" : "다 풀었어요"}</h2><p>${total}문제 중 ${correct}개 맞혔어요.</p>` +
+    (key ? "" : `<p class="muted">남은 틀린 문제 ${left}개</p>`) +
+    `</div>`;
+  await awardXp(quizXp(correct, total), key ? `${quiz.day}일차 퀴즈 완료` : "복습 완료");
+  showHome();
+}
+
 // ---------- 이벤트 ----------
 $("homeBtn").addEventListener("click", showHome);
 document.querySelectorAll(".lang").forEach((b) =>
@@ -518,10 +923,17 @@ document.querySelectorAll(".lang").forEach((b) =>
     showHome();
   }),
 );
-$("dayForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const d = Number($("dayInput").value);
-  if (Number.isInteger(d) && d >= 1 && d <= 120) openDay(d);
+$("reviewBtn").addEventListener("click", startReview);
+$("quizCheck").addEventListener("click", () => {
+  if (!quiz) return;
+  if (quiz.checked) nextQuestion();
+  else checkAnswer();
+});
+$("quizClose").addEventListener("click", () => {
+  // 한 문제라도 풀었고 아직 안 끝났을 때만 물어본다.
+  const midway = quiz && !$("quizCheck").hidden && (quiz.i > 0 || quiz.checked);
+  if (midway && !confirm("퀴즈를 그만둘까요? 지금까지 푼 건 경험치를 받지 못해요.")) return;
+  showHome();
 });
 $("composer").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -581,6 +993,7 @@ function openSettings(notice) {
   const f = $("settingsForm");
   f.elements.apiKey.value = store.apiKey;
   f.elements.model.value = store.model;
+  f.elements.goal.value = String(store.game.goal);
   const prof = store.profiles[store.lang] || {};
   for (const k of ["job", "reason", "situation"]) {
     f.elements[k].value = prof[k] || "";
@@ -596,9 +1009,11 @@ $("settingsForm").addEventListener("submit", () => {
   const f = $("settingsForm");
   store.apiKey = f.elements.apiKey.value.trim();
   store.model = f.elements.model.value.trim();
+  store.game.goal = Number(f.elements.goal.value) || 30;
   store.profiles[store.lang] = { job: f.elements.job.value, reason: f.elements.reason.value, situation: f.elements.situation.value };
   for (const sel of $("voicePickers").querySelectorAll("select")) store.voices[sel.dataset.lang] = sel.value;
   save();
+  if (!$("home").hidden) renderHome();
 });
 
 // 설정: 언어별 목소리 고르기 + 들어보기

@@ -1,6 +1,6 @@
 // 홈 화면 앱용 서비스 워커: 앱 화면 파일을 저장해 두고, 새 버전이 있으면 받아온다.
 // OpenAI 요청은 건드리지 않는다.
-const CACHE = "coach-v4";
+const CACHE = "coach-v5";
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => {

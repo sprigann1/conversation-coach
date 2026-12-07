@@ -20,25 +20,35 @@
     <button id="settingsBtn" class="ghost" type="button">설정</button>
   </header>
 
-  <!-- 홈: 일차 선택 -->
+  <!-- 홈: 오늘 기록 + 진도 길 -->
   <main id="home" class="view">
+    <section class="today">
+      <div class="streak"><b id="streakNum">0</b><span id="streakLabel">일 연속</span></div>
+      <div class="goal">
+        <div class="goal-text"><span>오늘 목표</span><span id="goalText">0 / 30 XP</span></div>
+        <div class="track"><div id="goalBar" class="fill"></div></div>
+      </div>
+    </section>
+
     <section class="start">
       <h1 id="nextTitle">오늘은 1일차</h1>
       <p id="nextSub" class="muted">1단계 · 초급</p>
-      <form id="dayForm" class="dayform">
-        <label for="dayInput">일차</label>
-        <input id="dayInput" type="number" min="1" max="120" inputmode="numeric" required />
-        <button type="submit" class="primary">수업 시작</button>
-      </form>
+      <div class="start-actions">
+        <button id="lessonBtn" type="button" class="primary">대화 수업</button>
+        <button id="quizBtn" type="button" class="secondary">5분 퀴즈</button>
+      </div>
+      <button id="reviewBtn" type="button" class="review" hidden>틀린 문제 복습</button>
       <p id="langNote" class="note" hidden></p>
     </section>
 
-    <section class="grid-wrap">
+    <section class="path-wrap">
+      <div id="stageTabs" class="stage-tabs" role="tablist"></div>
       <div class="legend">
-        <span><i class="dot done"></i>정리 완료</span>
+        <span><i class="dot done"></i>수업 정리 완료</span>
+        <span><i class="dot quizzed"></i>퀴즈 완료</span>
         <span><i class="dot progress"></i>진행 중</span>
       </div>
-      <div id="stages"></div>
+      <div id="path" class="path"></div>
     </section>
   </main>
 
@@ -72,6 +82,32 @@
     </form>
   </main>
 
+  <!-- 퀴즈 -->
+  <main id="quiz" class="view" hidden>
+    <div class="quiz-head">
+      <button id="quizClose" class="ghost" type="button">닫기</button>
+      <div class="track"><div id="quizBar" class="fill"></div></div>
+      <span id="quizCount" class="muted"></span>
+    </div>
+    <div id="quizBody" class="quiz-body"></div>
+    <div class="quiz-foot">
+      <div id="quizFeedback" class="feedback" hidden></div>
+      <button id="quizCheck" class="primary big" type="button" disabled>확인</button>
+    </div>
+  </main>
+
+  <!-- 축하 -->
+  <dialog id="celebrateDlg" class="celebrate">
+    <p id="celXp" class="cel-xp"></p>
+    <p id="celTitle" class="cel-title"></p>
+    <p id="celStreak" class="muted"></p>
+    <div class="goal">
+      <div class="goal-text"><span>오늘 목표</span><span id="celGoalText"></span></div>
+      <div class="track"><div id="celGoalBar" class="fill"></div></div>
+    </div>
+    <form method="dialog"><button class="primary big">계속</button></form>
+  </dialog>
+
   <!-- 정리 보기 -->
   <dialog id="summaryDlg">
     <h3 id="summaryTitle">정리</h3>
@@ -86,6 +122,15 @@
       <p class="muted">API 키는 이 휴대폰 안에만 저장되고, OpenAI 말고는 어디로도 보내지 않아요.</p>
       <label>OpenAI API 키 <input name="apiKey" type="password" autocomplete="off" placeholder="sk-..." /></label>
       <label>모델 <input name="model" autocomplete="off" placeholder="gpt-5.5" /></label>
+
+      <label>하루 목표
+        <select name="goal">
+          <option value="10">10 XP (가볍게)</option>
+          <option value="20">20 XP</option>
+          <option value="30">30 XP (보통)</option>
+          <option value="50">50 XP (열심히)</option>
+        </select>
+      </label>
 
       <h3 class="sub">목소리</h3>
       <p class="muted">휴대폰에 있는 목소리 중에서 골라요. '들어보기'로 들어보고 가장 자연스러운 걸 고르세요.</p>
