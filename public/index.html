@@ -58,11 +58,14 @@
 
     <div id="log" class="log" aria-live="polite"></div>
 
+    <p id="talkStatus" class="talk-status" hidden></p>
+
     <form id="composer" class="composer">
       <button id="micBtn" type="button" class="mic" title="눌러서 말하기, 다시 눌러서 보내기">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
       </button>
       <button id="micLang" type="button" class="chip" title="음성 인식 언어">EN</button>
+      <button id="talkBtn" type="button" class="chip talk" aria-pressed="false" title="손 안 대고 대화하기">대화 모드</button>
       <textarea id="input" rows="1" placeholder="말하거나 입력하세요"></textarea>
       <button type="submit" class="primary">보내기</button>
       <button id="summaryBtn" type="button" class="secondary">정리해줘</button>
@@ -84,8 +87,12 @@
       <label>OpenAI API 키 <input name="apiKey" type="password" autocomplete="off" placeholder="sk-..." /></label>
       <label>모델 <input name="model" autocomplete="off" placeholder="gpt-5.5" /></label>
 
-      <h3 class="sub">내 정보</h3>
-      <p class="muted">단계 파일의 괄호 칸을 이 내용으로 바꿔서 수업합니다. 비우면 일반 직장인으로 진행해요.</p>
+      <h3 class="sub">목소리</h3>
+      <p class="muted">휴대폰에 있는 목소리 중에서 골라요. '들어보기'로 들어보고 가장 자연스러운 걸 고르세요.</p>
+      <div id="voicePickers"></div>
+
+      <h3 id="profileTitle" class="sub">내 정보</h3>
+      <p class="muted">지금 고른 언어 수업에만 쓰여요. 비우면 기본 설정으로 진행해요.</p>
       <label>하는 일 <input name="job" placeholder="예: 창호 시공 회사 운영" /></label>
       <label>배우는 이유 <input name="reason" placeholder="예: 해외 거래처 미팅" /></label>
       <label>자주 마주칠 상황 <input name="situation" placeholder="예: 화상 미팅, 이메일 후 통화" /></label>

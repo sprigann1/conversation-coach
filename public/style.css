@@ -88,6 +88,12 @@ input, textarea { font: inherit; color: inherit; }
 .mic { width: 40px; height: 40px; display: grid; place-items: center; background: var(--bg); color: var(--ink); }
 .mic.on { background: #c8412f; color: #fff; animation: none; }
 .chip { height: 40px; padding: 0 10px; background: var(--bg); color: var(--muted); font-size: 12px; font-weight: 600; }
+.chip.talk.on { background: var(--accent); color: var(--accent-ink); }
+.talk-status { margin: -6px 0 8px; font-size: 13px; color: var(--accent); }
+.voice-row { display: flex; gap: 8px; align-items: flex-end; }
+.voice-row label { flex: 1; min-width: 0; }
+.voice-row select { display: block; width: 100%; margin-top: 4px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; }
+.voice-row .ghost { height: 40px; white-space: nowrap; }
 
 dialog { border: 1px solid var(--line); border-radius: 12px; padding: 22px; width: min(640px, 92vw); max-height: 85vh; }
 dialog::backdrop { background: rgb(0 0 0 / .3); }
