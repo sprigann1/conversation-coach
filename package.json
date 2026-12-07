@@ -1,0 +1,10 @@
+{
+  "name": "conversation-coach",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "120일 회화 코치 (영어 / 일본어) - 휴대폰 홈 화면 앱",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
