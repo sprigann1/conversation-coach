@@ -290,18 +290,39 @@ function speak(text, force = false) {
   stopSpeaking();
   const target = LANG_INFO[store.lang].voice;
   const rate = TTS_RATE[stageOf(current.day).n];
-  const clean = text.replace(/\*\*|__|#+ |`/g, "").replace(/~/g, " ... ");
+  let clean = text.replace(/\*\*|__|#+ |`/g, "").replace(/~/g, " ... ");
+  const isJa = store.lang === "ja";
+  // 일본어: 괄호 속 한글 발음은 읽지 않는다 (일본어 목소리가 직접 읽으므로).
+  if (isJa) clean = clean.replace(/[(（][^()（）]*[가-힣][^()（）]*[)）]/g, "");
   // 문장 단위로 나눠서 한글이 있으면 한국어 목소리, 없으면 배우는 언어 목소리로 읽는다.
   const parts = clean.match(/[^.!?。！？\n]+[.!?。！？]*/g) || [];
   for (const p of parts) {
-    if (!p.trim()) continue;
-    const isKo = /[가-힣]/.test(p);
-    const u = new SpeechSynthesisUtterance(p.trim());
-    u.lang = isKo ? "ko-KR" : target;
-    u.voice = voiceFor(u.lang) || null;
-    u.rate = isKo ? 1.0 : rate;
-    speechSynthesis.speak(u);
+    // 일본어는 한 문장 안에서도 일본어/한국어 구간을 나눠 각각의 목소리로 읽는다.
+    const runs = isJa ? splitScripts(p) : [{ ko: /[가-힣]/.test(p), text: p }];
+    for (const r of runs) {
+      const t = r.text.trim();
+      if (!/[\p{L}\p{N}]/u.test(t)) continue; // 문장부호만 있는 조각은 건너뜀
+      const u = new SpeechSynthesisUtterance(t);
+      u.lang = r.ko ? "ko-KR" : target;
+      u.voice = voiceFor(u.lang) || null;
+      u.rate = r.ko ? 1.0 : rate;
+      speechSynthesis.speak(u);
+    }
   }
+}
+// 한 문장을 일본어 글자(가나·한자) 구간과 한글 구간으로 나눈다. 그 밖의 글자는 앞 구간에 붙인다.
+function splitScripts(s) {
+  const runs = [];
+  for (const ch of s) {
+    const kind = /[가-힣]/.test(ch) ? "ko" : /[぀-ヿ㐀-鿿々ー]/.test(ch) ? "ja" : null;
+    const last = runs[runs.length - 1];
+    if (!last || (kind && last.kind && kind !== last.kind)) runs.push({ kind, text: ch });
+    else {
+      last.text += ch;
+      if (!last.kind) last.kind = kind;
+    }
+  }
+  return runs.map((r) => ({ ko: r.kind === "ko", text: r.text }));
 }
 function stopSpeaking() {
   if ("speechSynthesis" in window) speechSynthesis.cancel();
