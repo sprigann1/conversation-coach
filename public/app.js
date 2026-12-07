@@ -1,5 +1,5 @@
 // 120일 회화 코치 - 화면 로직
-import { dayStr, streakOf, quizXp, cleanQuestions, isCorrect, targetSentence, joinTokens, mistakeKey, shuffle } from "./game.js";
+import { dayStr, addDays, streakOf, quizXp, cleanQuestions, isCorrect, targetSentence, joinTokens, mistakeKey, shuffle } from "./game.js";
 
 const STAGES = [
   { n: 1, from: 1, to: 30, label: "1단계", level: "초급" },
@@ -169,6 +169,19 @@ function renderToday() {
   $("streakLabel").textContent = todayXp() > 0 ? "일 연속" : streak ? "일 연속 · 오늘 아직" : "일 연속";
   document.querySelector(".today").classList.toggle("lit", todayXp() > 0);
   fillGoal($("goalText"), $("goalBar"));
+  // 최근 7일: 공부한 날은 채운 동그라미, 오늘은 테두리
+  const week = $("week");
+  week.replaceChildren();
+  const today = dayStr();
+  for (let i = 6; i >= 0; i--) {
+    const d = addDays(today, -i);
+    const [y, m, dd] = d.split("-").map(Number);
+    const li = document.createElement("li");
+    li.className = (store.game.days[d] > 0 ? "on" : "") + (i === 0 ? " now" : "");
+    li.innerHTML = `<span>${"일월화수목금토"[new Date(y, m - 1, dd).getDay()]}</span><i></i>`;
+    li.title = d;
+    week.append(li);
+  }
 }
 function fillGoal(textEl, barEl) {
   const xp = todayXp();
@@ -194,12 +207,12 @@ function awardXp(xp, title) {
   $("celTitle").textContent = title;
   $("celStreak").textContent = firstToday
     ? record && streak > 1
-      ? `연속 ${streak}일, 최고 기록이에요!`
+      ? `연속 ${streak}일, 최고 기록이에요.`
       : before && streak > before
         ? `연속 ${streak}일째예요. 오늘도 이어졌어요.`
         : `연속 학습 ${streak}일째 시작이에요.`
     : !goalBefore && todayXp() >= store.game.goal
-      ? `오늘 목표 달성! 연속 ${streak}일째예요.`
+      ? `오늘 목표 달성. 연속 ${streak}일째예요.`
       : `연속 ${streak}일째예요.`;
   fillGoal($("celGoalText"), $("celGoalBar"));
   const dlg = $("celebrateDlg");
@@ -219,7 +232,7 @@ function renderHome() {
   renderToday();
   const next = nextDay(lang);
   const st = stageOf(next);
-  $("nextTitle").textContent = `오늘은 ${next}일차`;
+  $("nextTitle").innerHTML = `오늘은 <span class="hl">${next}일차</span>`;
   $("nextSub").textContent = `${LANG_INFO[lang].name} · ${st.label} · ${st.level}`;
 
   const available = courses[lang];
@@ -266,7 +279,8 @@ function renderPath(next, available) {
   path.dataset.s = s.n;
   const head = document.createElement("div");
   head.className = "unit";
-  head.innerHTML = `<b>${s.label} · ${s.level}</b><span>${s.from}~${s.to}일차</span>`;
+  const doneCount = Array.from({ length: 30 }, (_, k) => s.from + k).filter((d) => store.sessions[sessionKey(lang, d)]?.summary).length;
+  head.innerHTML = `<span class="unit-no">${s.n}</span><div><b>${s.level}</b><span>${s.from}~${s.to}일차 · ${doneCount}/30 완료</span></div>`;
   path.append(head);
 
   for (let d = s.from; d <= s.to; d++) {
@@ -282,7 +296,10 @@ function renderPath(next, available) {
     if (sess?.summary) b.classList.add("done");
     else if (sess?.messages?.length) b.classList.add("progress");
     if (store.quizDone[key]) b.classList.add("quizzed");
-    if (d === next) b.classList.add("next");
+    if (d === next) {
+      b.classList.add("next");
+      if (openNode !== d) row.insertAdjacentHTML("afterbegin", `<span class="next-tag">오늘</span>`);
+    }
     b.disabled = !available;
     b.setAttribute("aria-label", `${d}일차`);
     b.addEventListener("click", () => {
@@ -451,7 +468,7 @@ async function send(text) {
       save();
       setTalk(false);
       speak(reply);
-      awardXp(20, `${current.day}일차 수업 완료!`);
+      awardXp(20, `${current.day}일차 수업 완료`);
       return;
     }
     await speak(reply);
@@ -862,7 +879,7 @@ function checkAnswer() {
   const fb = $("quizFeedback");
   fb.className = `feedback ${ok ? "ok" : "bad"}`;
   fb.innerHTML =
-    `<b>${ok ? "정답이에요!" : "아쉬워요. 정답은"}</b>` +
+    `<b>${ok ? "정답이에요" : "아쉬워요. 정답은"}</b>` +
     (ok ? "" : `<p class="fb-answer">${escapeHtml(answerText)}</p>`) +
     (q.reading ? `<p class="fb-reading">${escapeHtml(q.reading)}</p>` : "") +
     (q.explain ? `<p>${escapeHtml(q.explain)}</p>` : "");
@@ -907,7 +924,7 @@ async function nextQuestion() {
   $("quizFeedback").hidden = true;
   const left = mistakesOf(store.lang).length;
   $("quizBody").innerHTML =
-    `<div class="quiz-done"><h2>${correct === total ? "다 맞혔어요!" : "다 풀었어요"}</h2><p>${total}문제 중 ${correct}개 맞혔어요.</p>` +
+    `<div class="quiz-done"><h2>${correct === total ? "다 맞혔어요" : "다 풀었어요"}</h2><p>${total}문제 중 ${correct}개 맞혔어요.</p>` +
     (key ? "" : `<p class="muted">남은 틀린 문제 ${left}개</p>`) +
     `</div>`;
   await awardXp(quizXp(correct, total), key ? `${quiz.day}일차 퀴즈 완료` : "복습 완료");
@@ -973,7 +990,7 @@ $("speakToggle").addEventListener("click", () => {
   updateSpeakToggle();
 });
 function updateSpeakToggle() {
-  $("speakToggle").textContent = store.speak ? "읽어주기 켬" : "읽어주기 끔";
+  $("speakToggle").setAttribute("aria-label", store.speak ? "읽어주기 켜짐" : "읽어주기 꺼짐");
   $("speakToggle").setAttribute("aria-pressed", String(store.speak));
 }
 $("restartBtn").addEventListener("click", () => {
