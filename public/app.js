@@ -30,6 +30,8 @@ store.game = Object.assign({ days: {}, goal: 30, best: 0 }, store.game);
 store.quizzes ||= {};
 store.quizDone ||= {};
 store.mistakes ||= {};
+store.course ||= "basic"; // "basic" = 기초 과정, "daily" = 120일 과정
+store.basicDone ||= {}; // { en: { "1-1": { best, total } } }
 // "내 정보"는 언어마다 따로 둔다(영어는 일, 일본어는 게임). 예전 공통 정보는 영어 것으로 옮긴다.
 if (!store.profiles) store.profiles = { en: store.profile || {}, ja: {} };
 const PROFILE_HINT = {
@@ -229,7 +231,19 @@ const mistakesOf = (lang) => (store.mistakes[lang] ||= []);
 function renderHome() {
   const lang = store.lang;
   document.querySelectorAll(".lang").forEach((b) => b.classList.toggle("on", b.dataset.lang === lang));
+  document.querySelectorAll("#courseTabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.course === store.course)));
   renderToday();
+  const wrong = mistakesOf(lang).length;
+  $("reviewBtn").hidden = !wrong;
+  $("reviewBtn").textContent = `틀린 문제 복습 · ${wrong}개`;
+  $("stageTabs").hidden = store.course === "basic";
+  if (store.course === "basic") {
+    renderBasicHome();
+    return;
+  }
+  $("legend").innerHTML = `<span><i class="dot done"></i>수업 정리 완료</span><span><i class="dot quizzed"></i>퀴즈 완료</span><span><i class="dot progress"></i>진행 중</span>`;
+  $("lessonBtn").textContent = "대화 수업";
+  $("quizBtn").textContent = "5분 퀴즈";
   const next = nextDay(lang);
   const st = stageOf(next);
   $("nextTitle").innerHTML = `오늘은 <span class="hl">${next}일차</span>`;
@@ -243,10 +257,6 @@ function renderHome() {
   $("lessonBtn").disabled = $("quizBtn").disabled = !available;
   $("lessonBtn").onclick = () => openDay(next);
   $("quizBtn").onclick = () => startQuiz(next);
-
-  const wrong = mistakesOf(lang).length;
-  $("reviewBtn").hidden = !wrong;
-  $("reviewBtn").textContent = `틀린 문제 복습 · ${wrong}개`;
 
   if (!pathStage) pathStage = st.n;
   const tabs = $("stageTabs");
@@ -349,19 +359,25 @@ function openDay(day) {
   }
   const key = sessionKey(store.lang, day);
   if (!store.sessions[key]) store.sessions[key] = { messages: [], summary: null };
-  current = { day, ...store.sessions[key] };
+  current = { ...store.sessions[key], day, key, label: `${day}일차` };
   store.sessions[key] = current;
   showLesson();
   if (current.messages.length === 0) send(kickoffText(day));
 }
 
 function showLesson() {
-  const st = stageOf(current.day);
   $("home").hidden = true;
   $("quiz").hidden = true;
   $("lesson").hidden = false;
-  $("lessonTitle").textContent = `${current.day}일차`;
-  $("lessonSub").textContent = `${LANG_INFO[store.lang].name} · ${st.label} · ${st.level}`;
+  $("lessonTitle").textContent = current.label;
+  if (current.lessonId) {
+    const { lesson, unit } = basicLesson(current.lessonId);
+    $("lessonTitle").textContent = lesson.title;
+    $("lessonSub").textContent = `말하기 연습 · ${LANG_INFO[store.lang].name} · 유닛 ${unit.id}`;
+  } else {
+    const st = stageOf(current.day);
+    $("lessonSub").textContent = `${LANG_INFO[store.lang].name} · ${st.label} · ${st.level}`;
+  }
   $("summaryView").hidden = !current.summary;
   micLangIndex = 0;
   updateMicLang();
@@ -427,7 +443,7 @@ async function send(text) {
   let failed = null;
 
   try {
-    const system = await systemPrompt(store.lang, current.day);
+    const system = current.lessonId ? basicPrompt(store.lang, current.lessonId) : await systemPrompt(store.lang, current.day);
     const history = current.messages.map((m) => ({ role: m.role, content: m.content }));
     for await (const piece of streamChat(system, history)) {
       reply += piece;
@@ -468,7 +484,7 @@ async function send(text) {
       save();
       setTalk(false);
       speak(reply);
-      awardXp(20, `${current.day}일차 수업 완료`);
+      awardXp(current.lessonId ? 10 : 20, `${current.label} 말하기 완료`);
       return;
     }
     await speak(reply);
@@ -536,8 +552,8 @@ function chunks(s, max = 180) {
 let speakGen = 0;
 // 다 읽으면 끝나는 Promise. 중간에 멈추면 false.
 function speak(text, force = false) {
-  const day = current?.day ?? quiz?.day;
-  if (!("speechSynthesis" in window) || (!store.speak && !force) || !day) return Promise.resolve(false);
+  if (!("speechSynthesis" in window) || (!store.speak && !force) || (!current && !quiz)) return Promise.resolve(false);
+  const day = current?.day ?? quiz?.day ?? 1;
   stopSpeaking();
   const gen = ++speakGen;
   const target = LANG_INFO[store.lang].voice;
@@ -758,7 +774,7 @@ function startReview() {
   const picked = [...mistakesOf(lang)].sort((a, b) => b.wrong - a.wrong || a.at - b.at).slice(0, 10);
   if (!picked.length) return;
   quizGen++;
-  quiz = { day: picked[0].day, key: null, items: shuffle(picked).map((m) => ({ q: m.q, day: m.day })), i: 0, correct: 0 };
+  quiz = { day: picked[0].day || 1, key: null, items: shuffle(picked).map((m) => ({ q: m.q, day: m.day || 1, label: m.label || `${m.day}일차` })), i: 0, correct: 0 };
   showQuizView();
   renderQuestion();
 }
@@ -769,7 +785,7 @@ function setQuizBar(i, n, label) {
 }
 
 function renderQuestion() {
-  const { q, day } = quiz.items[quiz.i];
+  const { q, day, label } = quiz.items[quiz.i];
   quiz.day = day;
   quiz.pick = q.type === "order" ? [] : null;
   quiz.checked = false;
@@ -782,8 +798,8 @@ function renderQuestion() {
 
   const body = $("quizBody");
   body.replaceChildren();
-  const kind = { choose: "알맞은 말을 고르세요", listen: "듣고 뜻을 고르세요", order: "조각을 눌러 문장을 만드세요" }[q.type];
-  body.insertAdjacentHTML("beforeend", `<p class="q-kind">${kind}${quiz.key ? "" : ` · ${day}일차 복습`}</p><h2 class="q-prompt">${escapeHtml(q.prompt)}</h2>`);
+  const kind = q.kind || { choose: "알맞은 말을 고르세요", listen: "듣고 뜻을 고르세요", order: "조각을 눌러 문장을 만드세요" }[q.type];
+  body.insertAdjacentHTML("beforeend", `<p class="q-kind">${kind}${quiz.key ? "" : ` · ${escapeHtml(label)} 복습`}</p><h2 class="q-prompt">${escapeHtml(q.prompt)}</h2>`);
 
   if (q.type === "listen") {
     const play = document.createElement("button");
@@ -804,7 +820,7 @@ function renderQuestion() {
     const draw = () => {
       line.replaceChildren();
       quiz.pick.forEach((idx, at) => {
-        const t = tile(tiles[idx], () => {
+        const t = tile(tiles[idx], q.tokenReadings?.[tiles[idx]], () => {
           if (quiz.checked) return;
           quiz.pick.splice(at, 1);
           draw();
@@ -814,7 +830,7 @@ function renderQuestion() {
       bank.replaceChildren();
       tiles.forEach((text, idx) => {
         const used = quiz.pick.includes(idx);
-        const t = tile(text, () => {
+        const t = tile(text, q.tokenReadings?.[text], () => {
           if (quiz.checked || used) return;
           quiz.pick.push(idx);
           draw();
@@ -836,6 +852,7 @@ function renderQuestion() {
       b.type = "button";
       b.className = "choice";
       b.textContent = c;
+      if (q.readings?.[idx]) b.insertAdjacentHTML("beforeend", `<small>${escapeHtml(q.readings[idx])}</small>`);
       b.addEventListener("click", () => {
         if (quiz.checked) return;
         quiz.pick = idx;
@@ -847,11 +864,12 @@ function renderQuestion() {
     body.append(list);
   }
 }
-function tile(text, onClick) {
+function tile(text, reading, onClick) {
   const t = document.createElement("button");
   t.type = "button";
   t.className = "tile";
   t.textContent = text;
+  if (reading) t.insertAdjacentHTML("beforeend", `<small>${escapeHtml(reading)}</small>`);
   t.addEventListener("click", onClick);
   return t;
 }
@@ -863,7 +881,7 @@ function checkAnswer() {
   const ok = isCorrect(q, pick, lang);
   quiz.checked = true;
   if (ok) quiz.correct++;
-  recordMistake(q, day, ok);
+  recordMistake(q, day, ok, quiz.items[quiz.i].label);
 
   const body = $("quizBody");
   body.querySelectorAll(".choice").forEach((b, j) => {
@@ -890,7 +908,7 @@ function checkAnswer() {
 }
 
 // 틀린 문제 모음: 일반 퀴즈에서 틀리면 넣고, 복습에서 맞히면 뺀다.
-function recordMistake(q, day, ok) {
+function recordMistake(q, day, ok, label) {
   const list = mistakesOf(store.lang);
   const k = mistakeKey(q);
   const at = list.findIndex((m) => mistakeKey(m.q) === k);
@@ -900,7 +918,7 @@ function recordMistake(q, day, ok) {
     list[at].wrong++;
     list[at].at = Date.now();
   } else {
-    list.push({ q, day, wrong: 1, at: Date.now() });
+    list.push({ q, day, label, wrong: 1, at: Date.now() });
     if (list.length > 200) list.shift(); // 너무 많이 쌓이면 오래된 것부터 버린다
   }
   save();
@@ -914,7 +932,11 @@ async function nextQuestion() {
   }
   const total = quiz.items.length;
   const { correct, key } = quiz;
-  if (key) {
+  if (quiz.lessonId) {
+    const done = (store.basicDone[store.lang] ||= {});
+    done[quiz.lessonId] = { best: Math.max(done[quiz.lessonId]?.best || 0, correct), total };
+    save();
+  } else if (key) {
     const prev = store.quizDone[key];
     store.quizDone[key] = { best: Math.max(prev?.best || 0, correct), total };
     save();
@@ -927,8 +949,254 @@ async function nextQuestion() {
     `<div class="quiz-done"><h2>${correct === total ? "다 맞혔어요" : "다 풀었어요"}</h2><p>${total}문제 중 ${correct}개 맞혔어요.</p>` +
     (key ? "" : `<p class="muted">남은 틀린 문제 ${left}개</p>`) +
     `</div>`;
-  await awardXp(quizXp(correct, total), key ? `${quiz.day}일차 퀴즈 완료` : "복습 완료");
+  await awardXp(quizXp(correct, total), quiz.lessonId ? `${quiz.title} 완료` : key ? `${quiz.day}일차 퀴즈 완료` : "복습 완료");
   showHome();
+}
+
+// ---------- 기초 과정 (완전 기초 → 일상회화, 12유닛 60레슨) ----------
+// 내용은 courses/{lang}/basic.json. 레슨 문제는 휴대폰에서 바로 만들어서 AI 비용이 들지 않는다.
+const courseCache = {};
+async function loadCourse(lang) {
+  if (!courseCache[lang]) {
+    const r = await fetch(`courses/${lang}/basic.json`);
+    if (!r.ok) throw new Error("기초 과정 파일을 못 찾았어요.");
+    courseCache[lang] = await r.json();
+  }
+  return courseCache[lang];
+}
+function basicLesson(id, lang = store.lang) {
+  for (const unit of courseCache[lang]?.units || []) {
+    const lesson = unit.lessons.find((l) => l.id === id);
+    if (lesson) return { lesson, unit };
+  }
+  return null;
+}
+const basicDoneOf = (lang) => (store.basicDone[lang] ||= {});
+const talkKey = (lang, id) => `${lang}:b:${id}`;
+
+function nextBasic(course, lang) {
+  const done = basicDoneOf(lang);
+  for (const unit of course.units) for (const lesson of unit.lessons) if (!done[lesson.id]) return { lesson, unit };
+  const unit = course.units[course.units.length - 1];
+  return { lesson: unit.lessons[unit.lessons.length - 1], unit };
+}
+
+async function renderBasicHome() {
+  const lang = store.lang;
+  $("legend").innerHTML = `<span><i class="dot done"></i>레슨 완료</span><span><i class="dot progress"></i>말하기 연습함</span>`;
+  $("lessonBtn").textContent = "레슨 시작";
+  $("quizBtn").textContent = "말하기 연습";
+  let course;
+  try {
+    course = await loadCourse(lang);
+  } catch (e) {
+    $("nextTitle").textContent = "기초 과정";
+    $("nextSub").textContent = LANG_INFO[lang].name;
+    $("langNote").hidden = false;
+    $("langNote").textContent = e instanceof TypeError ? "인터넷 연결을 확인하세요." : e.message;
+    $("lessonBtn").disabled = $("quizBtn").disabled = true;
+    $("path").replaceChildren();
+    return;
+  }
+  if (store.lang !== lang || store.course !== "basic") return; // 기다리는 사이 다른 걸 골랐으면 그리지 않는다
+  $("langNote").hidden = true;
+  $("lessonBtn").disabled = $("quizBtn").disabled = false;
+  const { lesson, unit } = nextBasic(course, lang);
+  $("nextTitle").innerHTML = `<span class="hl">${escapeHtml(lesson.title)}</span>`;
+  $("nextSub").textContent = `${LANG_INFO[lang].name} · 유닛 ${unit.id} ${unit.title} · 레슨 ${lesson.id.split("-")[1]} · ${unit.level}`;
+  $("lessonBtn").onclick = () => startBasicLesson(lesson.id);
+  $("quizBtn").onclick = () => openBasicTalk(lesson.id);
+  renderBasicPath(course, lesson.id);
+}
+
+function renderBasicPath(course, nextId) {
+  const lang = store.lang;
+  const done = basicDoneOf(lang);
+  const path = $("path");
+  path.replaceChildren();
+  delete path.dataset.s;
+  for (const unit of course.units) {
+    const tint = ((unit.id - 1) % 4) + 1;
+    const head = document.createElement("div");
+    head.className = "unit";
+    head.dataset.s = tint;
+    const n = unit.lessons.filter((l) => done[l.id]).length;
+    head.innerHTML = `<span class="unit-no">${unit.id}</span><div><b>${escapeHtml(unit.title)}</b><span>${unit.level} · ${n}/${unit.lessons.length} 완료</span></div>`;
+    path.append(head);
+    unit.lessons.forEach((lesson, i) => {
+      const row = document.createElement("div");
+      row.className = "node-row";
+      row.style.setProperty("--x", `${SWAY[(unit.id * 3 + i) % SWAY.length]}px`);
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "node";
+      b.textContent = i + 1;
+      b.setAttribute("aria-label", `유닛 ${unit.id} 레슨 ${i + 1} ${lesson.title}`);
+      if (done[lesson.id]) b.classList.add("done");
+      else if (store.sessions[talkKey(lang, lesson.id)]?.messages?.length) b.classList.add("progress");
+      if (lesson.id === nextId) {
+        b.classList.add("next");
+        if (openNode !== lesson.id) row.insertAdjacentHTML("afterbegin", `<span class="next-tag">다음</span>`);
+      }
+      b.addEventListener("click", () => {
+        openNode = openNode === lesson.id ? null : lesson.id;
+        renderBasicPath(course, nextId);
+      });
+      row.append(b);
+      if (openNode === lesson.id) row.append(basicPop(lesson, unit));
+      path.append(row);
+    });
+  }
+}
+function basicPop(lesson, unit) {
+  const best = basicDoneOf(store.lang)[lesson.id];
+  const pop = document.createElement("div");
+  pop.className = "node-pop";
+  pop.innerHTML = `<b>${escapeHtml(lesson.title)}</b><span>${escapeHtml(lesson.goal || unit.title)}${best ? ` · 최고 ${best.best}/${best.total}` : ""}</span>`;
+  const a = document.createElement("button");
+  a.type = "button";
+  a.className = "primary";
+  a.textContent = best ? "다시 하기" : "레슨 시작";
+  a.addEventListener("click", () => startBasicLesson(lesson.id));
+  const t = document.createElement("button");
+  t.type = "button";
+  t.className = "secondary";
+  t.textContent = "말하기 연습";
+  t.addEventListener("click", () => openBasicTalk(lesson.id));
+  const btns = document.createElement("div");
+  btns.className = "pop-actions";
+  btns.append(a, t);
+  pop.append(btns);
+  return pop;
+}
+
+// 레슨 문제 만들기: 단어 6개(뜻 보고 고르기·듣고 뜻 고르기 번갈아) + 문장 4개(순서 맞추기 3, 듣고 뜻 고르기 1)
+function buildLessonQuiz(lesson, unit, lang) {
+  const ja = lang === "ja";
+  const langName = LANG_INFO[lang].name;
+  const wordPool = unit.lessons.flatMap((l) => l.words);
+  const sentPool = unit.lessons.flatMap((l) => l.sentences);
+  const readingOf = {};
+  for (const s of sentPool) s.w.forEach((t, i) => s.wr?.[i] && (readingOf[t] = s.wr[i]));
+  const pickOthers = (pool, x, n, same) => shuffle(pool.filter((o) => !same(o, x))).slice(0, n);
+  const qs = [];
+  lesson.words.forEach((w, i) => {
+    const opts = shuffle([w, ...pickOthers(wordPool, w, 3, (o, x) => o.t === x.t || o.ko === x.ko)]);
+    if (i % 2 === 0) {
+      qs.push({ type: "choose", kind: `${langName}로 뭐라고 할까요`, prompt: w.ko, choices: opts.map((o) => o.t), readings: ja ? opts.map((o) => o.r || "") : null, answer: opts.indexOf(w), reading: w.r || "", explain: "" });
+    } else {
+      qs.push({ type: "listen", prompt: "방금 들은 말의 뜻은?", audio: w.t, choices: opts.map((o) => o.ko), answer: opts.indexOf(w), reading: ja ? `${w.t} · ${w.r}` : w.t, explain: "" });
+    }
+  });
+  shuffle(lesson.sentences).forEach((s, i) => {
+    if (i < 3) {
+      const extra = [...new Set(shuffle(sentPool.filter((o) => o !== s).flatMap((o) => o.w)).filter((t) => !s.w.includes(t)))].slice(0, 2);
+      const tokenReadings = ja ? Object.fromEntries([...s.w.map((t, k) => [t, s.wr?.[k] ?? ""]), ...extra.map((t) => [t, readingOf[t] ?? ""])]) : null;
+      qs.push({ type: "order", prompt: s.ko, tokens: s.w, extra, tokenReadings, reading: ja ? s.r || "" : "", explain: "" });
+    } else {
+      const opts = shuffle([s, ...pickOthers(sentPool, s, 3, (o, x) => o.ko === x.ko)]);
+      qs.push({ type: "listen", prompt: "방금 들은 문장의 뜻은?", audio: s.t, choices: opts.map((o) => o.ko), answer: opts.indexOf(s), reading: ja ? `${s.t} · ${s.r}` : s.t, explain: "" });
+    }
+  });
+  return qs;
+}
+
+async function startBasicLesson(id) {
+  const lang = store.lang;
+  await loadCourse(lang);
+  const found = basicLesson(id, lang);
+  if (!found) return;
+  const { lesson, unit } = found;
+  quizGen++;
+  const label = `레슨 ${id}`;
+  quiz = {
+    day: 1, key: `b:${id}`, lessonId: id, title: lesson.title, intro: true, i: 0, correct: 0,
+    items: buildLessonQuiz(lesson, unit, lang).map((q) => ({ q, day: 1, label })),
+  };
+  showQuizView();
+  // 첫 화면: 오늘 배울 표현. 누르면 들어볼 수 있다.
+  setQuizBar(0, 1, "");
+  $("quizFeedback").hidden = true;
+  const check = $("quizCheck");
+  check.hidden = false;
+  check.disabled = false;
+  check.textContent = "문제 풀기";
+  const body = $("quizBody");
+  body.replaceChildren();
+  body.insertAdjacentHTML(
+    "beforeend",
+    `<p class="q-kind">유닛 ${unit.id} ${escapeHtml(unit.title)} · 새 표현</p><h2 class="q-prompt">${escapeHtml(lesson.title)}</h2>` +
+      (lesson.tip ? `<p class="intro-tip">${escapeHtml(lesson.tip)}</p>` : ""),
+  );
+  const list = document.createElement("div");
+  list.className = "word-list";
+  for (const w of lesson.words) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "word";
+    b.innerHTML = `<b>${escapeHtml(w.t)}</b>${w.r ? `<small class="w-read">${escapeHtml(w.r)}</small>` : ""}<small>${escapeHtml(w.ko)}</small>`;
+    b.addEventListener("click", () => speak(w.t, true));
+    list.append(b);
+  }
+  body.append(list);
+}
+
+async function openBasicTalk(id) {
+  if (!store.apiKey.trim()) {
+    openSettings("말하기 연습을 하려면 먼저 OpenAI API 키를 넣어 주세요.");
+    return;
+  }
+  await loadCourse(store.lang);
+  const key = talkKey(store.lang, id);
+  if (!store.sessions[key]) store.sessions[key] = { messages: [], summary: null };
+  current = { ...store.sessions[key], key, lessonId: id, label: `레슨 ${id}` };
+  delete current.day;
+  store.sessions[key] = current;
+  showLesson();
+  if (current.messages.length === 0) send("시작");
+}
+
+function basicPrompt(lang, id) {
+  const { lesson, unit } = basicLesson(id, lang);
+  const ja = lang === "ja";
+  const name = LANG_INFO[lang].name;
+  const line = (x) => `- ${x.t}${x.r ? ` (${x.r})` : ""} = ${x.ko}`;
+  const earlier = [];
+  for (const u of courseCache[lang].units) {
+    for (const l of u.lessons) {
+      if (l.id === id) break;
+      earlier.push(...l.words.map((w) => w.t));
+    }
+    if (u === unit) break;
+  }
+  return `너는 ${name}를 완전히 처음 배우는 한국인 성인의 회화 코치야. 지금은 기초 과정 유닛 ${unit.id} "${unit.title}"(${unit.level})의 레슨 ${lesson.id} "${lesson.title}" 말하기 연습이야.
+이 레슨 목표: ${lesson.goal || lesson.title}
+
+[오늘 표현]
+${lesson.words.map(line).join("\n")}
+
+[오늘 문장]
+${lesson.sentences.map(line).join("\n")}
+
+[앞에서 배운 말 (이것과 오늘 표현만 써)]
+${earlier.slice(-60).join(", ") || "없음"}
+
+[진행 순서]
+1. 내가 "시작"이라고 하면 오늘 무엇을 연습하는지 한 문장으로 말하고 바로 첫 번째 표현으로 들어가.
+2. 오늘 표현 6개를 하나씩: 한국어로 상황이나 뜻을 주고 내가 ${name}로 말해 보게 해.
+3. 오늘 문장 4개로 짧은 역할극을 해. 네가 상대 역할을 맡고, 내가 대답할 차례를 줘.
+4. 끝나면 잘한 점 하나와 다음에 더 연습할 표현 하나를 짧게 말해 줘. 그리고 "정리해줘"를 누르면 오늘 내용을 정리해 준다고 알려줘.
+
+[규칙]
+- 설명과 진행은 한국어로, 친한 친구 같은 편한 해요체로. ${name}는 내가 배울 말과 역할극 대사에만 써.
+- 이 앱은 네 답을 소리 내 읽어줘. 한 번에 3~4문장으로 짧게. 표, 번호 목록, 별표, 이모지, 화살표 같은 기호는 쓰지 마.
+- 매번 마지막 문장은 내가 지금 무엇을 말하면 되는지 알려주는 한 문장이어야 해.
+- 내 말은 음성 인식으로 들어와. 철자, 띄어쓰기, 문장부호는 지적하지 말고 뜻이 통하면 맞은 걸로 쳐.
+- 틀리면 지적하지 말고 "이렇게 말하면 돼요"라고 맞는 문장을 알려준 뒤 한 번만 따라 말하게 해.
+- 내가 한국어로 말하면 그걸 쉬운 ${name}로 바꿔 알려주고 따라 말하게 해.
+- 내가 "힌트", "모르겠어", "패스"라고 하면 정답을 알려주고 넘어가. "다시"라고 하면 방금 문장을 한 번 더 말해 줘.
+- 문법 용어는 쓰지 마. 완전 초보라는 걸 잊지 마.${ja ? "\n- 일본어를 쓸 때는 항상 바로 뒤 반각 괄호 안에 한글 발음을 붙여. 예: ありがとう (아리가토-)" : ""}
+- 내가 "정리해줘"라고 하면 오늘 배운 표현, 내가 틀렸거나 어려워한 표현, 다음에 할 연습을 짧게 정리해 줘.`;
 }
 
 // ---------- 이벤트 ----------
@@ -941,9 +1209,20 @@ document.querySelectorAll(".lang").forEach((b) =>
   }),
 );
 $("reviewBtn").addEventListener("click", startReview);
+document.querySelectorAll("#courseTabs button").forEach((b) =>
+  b.addEventListener("click", () => {
+    store.course = b.dataset.course;
+    openNode = null;
+    save();
+    renderHome();
+  }),
+);
 $("quizCheck").addEventListener("click", () => {
   if (!quiz) return;
-  if (quiz.checked) nextQuestion();
+  if (quiz.intro) {
+    quiz.intro = false;
+    renderQuestion();
+  } else if (quiz.checked) nextQuestion();
   else checkAnswer();
 });
 $("quizClose").addEventListener("click", () => {
@@ -995,14 +1274,15 @@ function updateSpeakToggle() {
 }
 $("restartBtn").addEventListener("click", () => {
   if (!current || busy) return;
-  if (!confirm(`${current.day}일차 대화를 지우고 처음부터 다시 할까요? (정리 내용도 지워져요)`)) return;
-  const day = current.day;
-  delete store.sessions[sessionKey(store.lang, day)];
+  if (!confirm(`${current.label} 대화를 지우고 처음부터 다시 할까요? (정리 내용도 지워져요)`)) return;
+  const { day, lessonId, key } = current;
+  delete store.sessions[key];
   save();
-  openDay(day);
+  if (lessonId) openBasicTalk(lessonId);
+  else openDay(day);
 });
 $("summaryView").addEventListener("click", () => {
-  $("summaryTitle").textContent = `${current.day}일차 정리`;
+  $("summaryTitle").textContent = `${current.label} 정리`;
   $("summaryBody").innerHTML = formatText(current.summary || "");
   $("summaryDlg").showModal();
 });

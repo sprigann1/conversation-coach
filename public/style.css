@@ -28,6 +28,7 @@
   --r-ctl: 10px;
   --r-card: 16px;
   --ease: cubic-bezier(.22, 1, .36, 1);
+  --speaker-sm: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5Z'/%3E%3Cpath d='M16 9a5 5 0 0 1 0 6M19.4 18.4a9 9 0 0 0 0-12.8'/%3E%3C/svg%3E");
   font-family: "Pretendard JP Variable", "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
   color: var(--ink);
   background: var(--bg);
@@ -78,6 +79,30 @@ input, textarea, select { font: inherit; color: inherit; }
 .ghost:hover { background: var(--raised); color: var(--ink); }
 
 .view { max-width: 720px; margin: 0 auto; padding: 16px 16px 40px; }
+
+/* 홈: 과정 고르기 */
+.course-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; background: var(--raised); border-radius: 12px; padding: 3px; margin-bottom: 12px; }
+.course-tabs button { height: 36px; background: none; border-radius: 9px; color: var(--ink-2); font-size: 14px; font-weight: 500; transition: background-color .16s var(--ease), color .16s var(--ease); }
+.course-tabs button[aria-selected="true"] { background: var(--panel); color: var(--ink); font-weight: 700; box-shadow: 0 1px 2px rgb(0 0 0 / .06); }
+.units { align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+.unit + .node-row { margin-top: 0; }
+.node-row + .unit { margin-top: 24px; }
+.node.small { font-size: 15px; }
+
+/* 레슨 첫 화면: 새 표현 */
+.intro-tip { background: var(--accent-soft); color: var(--accent-deep); border-radius: 14px; padding: 12px 16px; margin: 0 0 16px; line-height: 1.6; }
+.word-list { display: grid; gap: 8px; }
+.word {
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 12px; text-align: left; width: 100%;
+  background: var(--panel); border: 1.5px solid var(--line-strong); border-radius: 14px; padding: 12px 16px; box-shadow: 0 3px 0 #ddd5c8;
+}
+.word b { font-size: 18px; }
+.word small { grid-column: 1; color: var(--ink-2); font-size: 14px; }
+.word .w-read { color: var(--ember-ink); font-size: 13px; }
+.word::after { content: ""; grid-row: 1 / span 3; grid-column: 2; width: 22px; height: 22px; background: var(--accent); -webkit-mask: var(--speaker-sm) center / contain no-repeat; mask: var(--speaker-sm) center / contain no-repeat; }
+.word:active { transform: translateY(2px); box-shadow: 0 1px 0 #ddd5c8; }
+.choice small, .tile small { display: block; font-size: 12px; color: var(--ember-ink); font-weight: 500; line-height: 1.2; }
+.tile:has(small) { height: auto; min-height: 46px; padding: 6px 12px; }
 
 /* 홈: 오늘 기록 */
 .today { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: 16px 20px 20px; margin-bottom: 12px; }
@@ -130,10 +155,10 @@ input, textarea, select { font: inherit; color: inherit; }
 .dot.quizzed { box-shadow: inset 0 0 0 2.5px #e9a23b; }
 .dot.progress { background: #e9a23b; }
 .path { display: flex; flex-direction: column; align-items: center; gap: 16px; padding-bottom: 32px; }
-.path[data-s="1"] { --tint: var(--s1); --tint-ink: #1f6f5c; }
-.path[data-s="2"] { --tint: var(--s2); --tint-ink: #3c5a9a; }
-.path[data-s="3"] { --tint: var(--s3); --tint-ink: #9a5a1c; }
-.path[data-s="4"] { --tint: var(--s4); --tint-ink: #84406f; }
+[data-s="1"] { --tint: var(--s1); --tint-ink: #1f6f5c; }
+[data-s="2"] { --tint: var(--s2); --tint-ink: #3c5a9a; }
+[data-s="3"] { --tint: var(--s3); --tint-ink: #9a5a1c; }
+[data-s="4"] { --tint: var(--s4); --tint-ink: #84406f; }
 .unit { align-self: stretch; display: flex; align-items: center; gap: 12px; background: var(--tint); border-radius: var(--r-card); padding: 12px 16px; margin-bottom: 8px; }
 .unit-no { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 12px; background: var(--tint-ink); color: #fff; font-size: 20px; font-weight: 700; }
 .unit div b { display: block; font-size: 16px; }
@@ -257,7 +282,7 @@ input, textarea, select { font: inherit; color: inherit; }
 }
 .tile:active { transform: translateY(3px); box-shadow: 0 1px 0 #ddd5c8; }
 .tile.used { color: transparent; background: var(--raised); border-color: transparent; box-shadow: none; }
-.quiz-foot { display: grid; gap: 12px; }
+.quiz-foot { display: grid; gap: 12px; position: sticky; bottom: 0; padding: 16px 0 max(4px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 16px); }
 .feedback { border-radius: var(--r-card); padding: 16px 20px; line-height: 1.55; animation: rise .25s var(--ease); }
 .feedback b { font-size: 18px; }
 .feedback p { margin: 4px 0 0; }

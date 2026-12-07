@@ -35,6 +35,11 @@
 
   <!-- 홈: 오늘 기록 + 진도 길 -->
   <main id="home" class="view">
+    <div id="courseTabs" class="course-tabs" role="tablist">
+      <button type="button" role="tab" data-course="basic">기초 과정</button>
+      <button type="button" role="tab" data-course="daily">120일 과정</button>
+    </div>
+
     <section class="today">
       <div class="today-top">
         <div class="streak">
@@ -68,11 +73,7 @@
 
     <section class="path-wrap">
       <div id="stageTabs" class="stage-tabs" role="tablist"></div>
-      <div class="legend">
-        <span><i class="dot done"></i>수업 정리 완료</span>
-        <span><i class="dot quizzed"></i>퀴즈 완료</span>
-        <span><i class="dot progress"></i>진행 중</span>
-      </div>
+      <div id="legend" class="legend"></div>
       <div id="path" class="path"></div>
     </section>
   </main>
